@@ -125,11 +125,19 @@ func TestNaturaltime(t *testing.T) {
 // zone of the reference time.
 func TestNaturalday(t *testing.T) {
 	today := time.Date(2014, time.February, 1, 8, 30, 0, 0, time.UTC)
+	berlin := time.FixedZone("CET", 3600)
 	runRenderCases(t, []renderCase{
 		{"today", "{{ d|naturalday:ref }}", pongo2.Context{"d": today, "ref": today}, "today"},
 		{"yesterday", "{{ d|naturalday:ref }}", pongo2.Context{"d": today.Add(-24 * time.Hour), "ref": today}, "yesterday"},
 		{"tomorrow", "{{ d|naturalday:ref }}", pongo2.Context{"d": today.Add(24 * time.Hour), "ref": today}, "tomorrow"},
 		{"three days ahead", "{{ d|naturalday:ref }}", pongo2.Context{"d": today.Add(72 * time.Hour), "ref": today}, "3 days from now"},
+		// Regressions: the day was derived from whole hours of difference.
+		{"three days ago", "{{ d|naturalday:ref }}", pongo2.Context{"d": today.Add(-72 * time.Hour), "ref": today}, "3 days ago"},
+		{"later today", "{{ d|naturalday:ref }}", pongo2.Context{"d": today.Add(2 * time.Hour), "ref": today}, "today"},
+		{"late yesterday", "{{ d|naturalday:ref }}", pongo2.Context{"d": today.Add(-10 * time.Hour), "ref": today}, "yesterday"},
+		{"early tomorrow", "{{ d|naturalday:ref }}", pongo2.Context{"d": today.Add(16 * time.Hour), "ref": today}, "tomorrow"},
+		{"reference zone", "{{ d|naturalday:ref }}",
+			pongo2.Context{"d": time.Date(2014, time.February, 1, 23, 30, 0, 0, time.UTC), "ref": today.In(berlin)}, "tomorrow"},
 	})
 }
 

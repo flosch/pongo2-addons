@@ -69,22 +69,25 @@ func filterNaturaltime(in *pongo2.Value, param *pongo2.Value) (*pongo2.Value, er
 }
 
 // filterNaturalday returns "today", "yesterday" or "tomorrow" if the input
-// lies within a day of the parameter time (or now), and falls back to
-// naturaltime otherwise.
+// lies on that calendar day relative to the parameter time (or now), and
+// falls back to naturaltime otherwise.
 func filterNaturalday(in *pongo2.Value, param *pongo2.Value) (*pongo2.Value, error) {
 	t, ref, err := timeArgs("filter:naturalday", in, param)
 	if err != nil {
 		return nil, err
 	}
 
-	d := ref.Sub(t) / time.Hour
+	y, m, d := t.In(ref.Location()).Date()
+	ry, rm, rd := ref.Date()
+	day := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+	refDay := time.Date(ry, rm, rd, 0, 0, 0, 0, time.UTC)
 
-	switch {
-	case d >= 0 && d < 24:
+	switch days := int(day.Sub(refDay) / (24 * time.Hour)); days {
+	case 0:
 		return pongo2.AsValue("today"), nil
-	case d >= 24:
+	case -1:
 		return pongo2.AsValue("yesterday"), nil
-	case d < 0 && d >= -24:
+	case 1:
 		return pongo2.AsValue("tomorrow"), nil
 	}
 	return pongo2.AsValue(naturalTime(t, ref)), nil

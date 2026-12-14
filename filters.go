@@ -12,7 +12,11 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/flosch/pongo2/v8"
 	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/parser"
+	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
 )
 
 // markdownRenderer converts Markdown to HTML. Its default configuration
@@ -20,7 +24,22 @@ import (
 // so its output is safe even for untrusted input.
 var markdownRenderer = goldmark.New(
 	goldmark.WithExtensions(extension.GFM, extension.DefinitionList),
+	goldmark.WithParserOptions(parser.WithASTTransformers(util.Prioritized(httpsAutolinks{}, 100))),
 )
+
+// httpsAutolinks links URLs without a scheme, such as www.example.com, to
+// https:// instead of goldmark's http://, like pongo2's urlize filter.
+type httpsAutolinks struct{}
+
+// Transform switches every autolink that goldmark gave a scheme to https.
+func (httpsAutolinks) Transform(doc *ast.Document, _ text.Reader, _ parser.Context) {
+	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if link, ok := n.(*ast.AutoLink); ok && entering && link.Protocol != nil {
+			link.Protocol = []byte("https")
+		}
+		return ast.WalkContinue, nil
+	})
+}
 
 // filterMarkdown renders the input as Markdown and returns safe HTML.
 func filterMarkdown(in *pongo2.Value, param *pongo2.Value) (*pongo2.Value, error) {

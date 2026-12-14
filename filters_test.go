@@ -99,6 +99,10 @@ func TestMarkdown(t *testing.T) {
 			"<p><a href=\"\">x</a></p>\n"},
 		{"quote in link escaped", "{{ text|markdown }}", pongo2.Context{"text": `[x]("onmouseover=alert(1))`},
 			"<p><a href=\"%22onmouseover=alert(1)\">x</a></p>\n"},
+		{"scheme-less autolink uses https", "{{ text|markdown }}", pongo2.Context{"text": "Visit www.example.com now"},
+			"<p>Visit <a href=\"https://www.example.com\">www.example.com</a> now</p>\n"},
+		{"explicit http autolink kept", "{{ text|markdown }}", pongo2.Context{"text": "Visit http://example.com and <http://example.org>"},
+			"<p>Visit <a href=\"http://example.com\">http://example.com</a> and <a href=\"http://example.org\">http://example.org</a></p>\n"},
 		{"text escaped", "{{ text|markdown }}", pongo2.Context{"text": `5 > 3 & "q"`},
 			"<p>5 &gt; 3 &amp; &quot;q&quot;</p>\n"},
 	})

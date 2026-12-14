@@ -52,7 +52,7 @@ func newTemplateSet() *pongo2.TemplateSet {
      - **markdown** renders Markdown (CommonMark with GitHub tables, strikethrough, autolinks, task
        lists and definition lists) to HTML. Raw HTML in the input is omitted and `javascript:`,
        `vbscript:` and `file:` URLs as well as `data:` URLs other than images are dropped, so the output
-       is safe for untrusted input.
+       is safe for untrusted input. Bare URLs such as `www.example.com` link to `https://`.
 
   - Text
      - **truncatesentences** returns the first X sentences of a text, like `truncatewords` does

@@ -15,6 +15,8 @@ The first tagged release. pongo2-addons v1 works with pongo2 v8 and needs Go 1.2
 
 - **`Register`**: Add the filters to any `pongo2.TemplateSet`. Importing the package now panics if
   `pongo2.DefaultSet` already has a filter of the same name, instead of silently skipping it.
+- **`markdown`**: Support GitHub task lists and link bare URLs such as `www.example.com`. Like
+  pongo2's `urlize`, such URLs link to `https://`, so following them sends no request in plaintext.
 
 ### Security
 
@@ -64,3 +66,6 @@ The first tagged release. pongo2-addons v1 works with pongo2 v8 and needs Go 1.2
 ### Other
 
 - Replace Travis CI with a GitHub Actions workflow (tests with the race detector and golangci-lint).
+- Run go fmt, golangci-lint and the tests in pre-commit hooks.
+- Port the tests from gocheck to the standard `testing` package. The old tests imported a different
+  pongo2 module than the filters, so they never rendered with the registered filters.

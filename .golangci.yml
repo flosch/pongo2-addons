@@ -1,0 +1,52 @@
+version: "2"
+
+linters:
+  enable:
+    - asciicheck
+    - bodyclose
+    - durationcheck
+    - dupword
+    - errcheck
+    - exhaustive
+    - gocyclo
+    - gosec
+    - govet
+    - iface
+    - ireturn
+    - nolintlint
+    - revive
+    - sloglint
+    - staticcheck
+    - testifylint
+    - unused
+    - usestdlibvars
+    - usetesting
+    - wrapcheck
+  settings:
+    exhaustive:
+      default-signifies-exhaustive: true
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    revive:
+      enable-default-rules: true
+      rules:
+        # Filter functions must keep pongo2's signature; unused names stay readable.
+        - name: unused-parameter
+          disabled: true
+    wrapcheck:
+      ignore-sig-regexps:
+        # Errors from pongo2's own types already carry the template position.
+        - ^func \(github\.com/flosch/pongo2/v8\.
+
+formatters:
+  enable:
+    - gci
+    - gofmt
+  settings:
+    gci:
+      sections:
+        - standard
+        - default
+        - prefix(github.com/flosch/pongo2-addons)
+      custom-order: true

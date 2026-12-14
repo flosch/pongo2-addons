@@ -173,6 +173,8 @@ func TestIntcomma(t *testing.T) {
 		{"negative string below one", "{{ s|intcomma }}", pongo2.Context{"s": "-0.5"}, "-0.5"},
 		// Regression: non-numeric input rendered "0".
 		{"non-numeric unchanged", "{{ s|intcomma }}", pongo2.Context{"s": "abc"}, "abc"},
+		{"nan unchanged", "{{ f|intcomma }}", pongo2.Context{"f": math.NaN()}, "NaN"},
+		{"infinity unchanged", "{{ f|intcomma }}", pongo2.Context{"f": math.Inf(1)}, "+Inf"},
 	})
 }
 
@@ -185,6 +187,10 @@ func TestOrdinal(t *testing.T) {
 		{"float", "{{ f|ordinal }}", pongo2.Context{"f": 3.7}, "3rd"},
 		// Regression: non-numeric input rendered "0th".
 		{"non-numeric unchanged", "{{ s|ordinal }}", pongo2.Context{"s": "abc"}, "abc"},
+		{"nan unchanged", "{{ f|ordinal }}", pongo2.Context{"f": math.NaN()}, "NaN"},
+		{"float beyond int unchanged", "{{ f|ordinal }}", pongo2.Context{"f": 1e19}, "10000000000000000000.000000"},
+		{"bool unchanged", "{{ b|ordinal }}", pongo2.Context{"b": true}, "True"},
+		{"nil unchanged", "{{ n|ordinal }}", pongo2.Context{"n": nil}, ""},
 	})
 }
 
@@ -207,6 +213,9 @@ func TestTruncatesentences(t *testing.T) {
 		{"ellipsis and quotes", "{{ text|truncatesentences:3|safe }}", pongo2.Context{"text": `Wait... what?! He said "Go." Then left.`},
 			`Wait... what?! He said "Go."`},
 		{"newline", "{{ text|truncatesentences:1 }}", pongo2.Context{"text": "Heading\nBody text."}, "Heading"},
+		{"several newlines", "{{ text|truncatesentences:2 }}", pongo2.Context{"text": "Line one\nLine two\nLine three"}, "Line one\nLine two"},
+		{"blank lines", "{{ text|truncatesentences:2 }}", pongo2.Context{"text": "One.\n\n\nTwo.\nThree."}, "One.\n\n\nTwo."},
+		{"terminators without words", "{{ text|truncatesentences:1 }}", pongo2.Context{"text": "... !? Real one. Two."}, "... !? Real one."},
 		{"autoescaped", "{{ text|truncatesentences:1 }}", pongo2.Context{"text": "<b>Hi</b>. More."}, "&lt;b&gt;Hi&lt;/b&gt;."},
 	})
 }
@@ -235,6 +244,14 @@ func TestTruncatesentencesHTML(t *testing.T) {
 			`<p>A<br>B<img src="x.png"/><hr />C.</p>`},
 		{"comment", "{{ text|truncatesentences_html:1|safe }}", pongo2.Context{"text": "<!-- note. --><p>One. Two.</p>"},
 			"<!-- note. --><p>One.</p>"},
+		{"doctype", "{{ text|truncatesentences_html:1|safe }}", pongo2.Context{"text": "<!DOCTYPE html><p>One. Two.</p>"},
+			"<!DOCTYPE html><p>One.</p>"},
+		{"processing instruction", "{{ text|truncatesentences_html:1|safe }}", pongo2.Context{"text": `<?xml version="1.0"?><p>One. Two.</p>`},
+			`<?xml version="1.0"?><p>One.</p>`},
+		{"unclosed declaration", "{{ text|truncatesentences_html:2|safe }}", pongo2.Context{"text": "<p>One.</p><!DOCTYPE"},
+			"<p>One.</p><!DOCTYPE"},
+		{"unclosed tag", "{{ text|truncatesentences_html:1|safe }}", pongo2.Context{"text": `<p>One.</p><b class="x`},
+			`<p>One.</p><b class="x`},
 		{"quoted gt", "{{ text|truncatesentences_html:1|safe }}", pongo2.Context{"text": `<a title="a>b. c">Link.</a> Two.`},
 			`<a title="a>b. c">Link.</a>`},
 		{"unquoted slash", "{{ text|truncatesentences_html:1|safe }}", pongo2.Context{"text": `<a href=/>Home. Two.</a>`},

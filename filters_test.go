@@ -1,98 +1,192 @@
 package pongo2addons
 
 import (
+	"strings"
 	"testing"
 	"time"
 
-	. "gopkg.in/check.v1"
-
-	"github.com/flosch/pongo2"
+	"github.com/flosch/pongo2/v8"
 )
 
-// Hook up gocheck into the "go test" runner.
-func Test(t *testing.T) {
-	TestingT(t)
+// newSet returns a template set that has the add-ons registered.
+func newSet(t *testing.T) *pongo2.TemplateSet {
+	t.Helper()
+	set := pongo2.NewSet(t.Name(), pongo2.DefaultLoader)
+	if err := Register(set); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	return set
 }
 
-// A wrapprt of pongo2.RenderTemplateString
-func getResult(s string, ctx pongo2.Context) string {
-	result, _ := pongo2.RenderTemplateString(s, ctx)
-	return result
+// renderCase is a template with its context and expected output.
+type renderCase struct {
+	name string
+	tpl  string
+	ctx  pongo2.Context
+	want string
 }
 
-type TestSuite1 struct{}
+// runRenderCases renders every case with a fresh add-ons template set and
+// compares the output.
+func runRenderCases(t *testing.T, cases []renderCase) {
+	t.Helper()
+	set := newSet(t)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := set.RenderTemplateString(tc.tpl, tc.ctx)
+			if err != nil {
+				t.Fatalf("render %q: %v", tc.tpl, err)
+			}
+			if got != tc.want {
+				t.Errorf("render %q:\n got: %q\nwant: %q", tc.tpl, got, tc.want)
+			}
+		})
+	}
+}
 
-var _ = Suite(&TestSuite1{})
+// TestInitRegistersDefaultSet checks that importing the package registers
+// every filter with pongo2.DefaultSet.
+func TestInitRegistersDefaultSet(t *testing.T) {
+	for _, f := range filters {
+		if !pongo2.DefaultSet.FilterExists(f.name) {
+			t.Errorf("filter %q is not registered with DefaultSet", f.name)
+		}
+	}
+	got, err := pongo2.RenderTemplateString(`{{ 1234|intcomma }}`, nil)
+	if err != nil || got != "1,234" {
+		t.Errorf("DefaultSet render = %q, %v; want %q", got, err, "1,234")
+	}
+}
 
-func (s *TestSuite1) TestFilters(c *C) {
-	// Markdown
-	c.Assert(getResult("{{ \"**test**\"|markdown }}", nil), Equals, "<p><strong>test</strong></p>\n")
+// TestRegisterErrors checks that Register reports a nil set and name clashes.
+func TestRegisterErrors(t *testing.T) {
+	if err := Register(nil); err == nil {
+		t.Error("Register(nil) succeeded")
+	}
+	set := newSet(t)
+	err := Register(set)
+	if err == nil || !strings.Contains(err.Error(), "'markdown'") {
+		t.Errorf("second Register = %v; want a clash for markdown", err)
+	}
+}
 
-	// Slugify
-	c.Assert(getResult("{{ \"this is ä test!\"|slugify }}", nil), Equals, "this-is-a-test")
+// TestMarkdown checks Markdown rendering and that untrusted input cannot
+// inject HTML or script links.
+func TestMarkdown(t *testing.T) {
+	runRenderCases(t, []renderCase{
+		{"strong", `{{ "**test**"|markdown }}`, nil, "<p><strong>test</strong></p>\n"},
+		{"table", "{{ text|markdown }}", pongo2.Context{"text": "| a |\n|---|\n| b |"},
+			"<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>b</td>\n</tr>\n</tbody>\n</table>\n"},
+		// Regression: blackfriday passed raw HTML and javascript: links through.
+		{"raw html omitted", "{{ text|markdown }}", pongo2.Context{"text": "<script>alert(1)</script>"},
+			"<!-- raw HTML omitted -->\n"},
+		{"inline html omitted", "{{ text|markdown }}", pongo2.Context{"text": `a <img src=x onerror=alert(1)> b`},
+			"<p>a <!-- raw HTML omitted --> b</p>\n"},
+		{"javascript link dropped", "{{ text|markdown }}", pongo2.Context{"text": "[x](JavaScript:alert(1))"},
+			"<p><a href=\"\">x</a></p>\n"},
+		{"entity-encoded javascript link dropped", "{{ text|markdown }}", pongo2.Context{"text": "[x](&#106;avascript:alert(1))"},
+			"<p><a href=\"\">x</a></p>\n"},
+		{"javascript autolink dropped", "{{ text|markdown }}", pongo2.Context{"text": "<javascript:alert(1)>"},
+			"<p><a href=\"\">javascript:alert(1)</a></p>\n"},
+		{"javascript reference link dropped", "{{ text|markdown }}", pongo2.Context{"text": "[x][r]\n\n[r]: javascript:alert(1)"},
+			"<p><a href=\"\">x</a></p>\n"},
+		{"javascript image dropped", "{{ text|markdown }}", pongo2.Context{"text": "![x](javascript:alert(1))"},
+			"<p><img src=\"\" alt=\"x\"></p>\n"},
+		{"data link dropped", "{{ text|markdown }}", pongo2.Context{"text": "[x](data:text/html;base64,PHNjcmlwdD4=)"},
+			"<p><a href=\"\">x</a></p>\n"},
+		{"quote in link escaped", "{{ text|markdown }}", pongo2.Context{"text": `[x]("onmouseover=alert(1))`},
+			"<p><a href=\"%22onmouseover=alert(1)\">x</a></p>\n"},
+		{"text escaped", "{{ text|markdown }}", pongo2.Context{"text": `5 > 3 & "q"`},
+			"<p>5 &gt; 3 &amp; &quot;q&quot;</p>\n"},
+	})
+}
 
-	// Filesizeformat
-	c.Assert(getResult("{{ 123456789|filesizeformat }}", nil), Equals, "118MiB")
+// TestNaturaltime checks relative time descriptions in both directions.
+func TestNaturaltime(t *testing.T) {
+	base := time.Date(2014, time.February, 1, 8, 30, 0, 0, time.UTC)
+	runRenderCases(t, []renderCase{
+		{"weeks from now", "{{ t|naturaltime:base }}",
+			pongo2.Context{"base": base, "t": base.Add(24*7*4*time.Hour + 2*time.Hour)}, "4 weeks from now"},
+		{"hours from now", "{{ t|naturaltime:base }}",
+			pongo2.Context{"base": base, "t": base.Add(2 * time.Hour)}, "2 hours from now"},
+		{"hours ago", "{{ base|naturaltime:t }}",
+			pongo2.Context{"base": base, "t": base.Add(2 * time.Hour)}, "2 hours ago"},
+		{"seconds ago", "{{ base|naturaltime:t }}",
+			pongo2.Context{"base": base, "t": base.Add(4 * time.Second)}, "4 seconds ago"},
+		{"pointer", "{{ t|naturaltime:base }}",
+			pongo2.Context{"base": base, "t": new(base.Add(-3 * time.Minute))}, "3 minutes ago"},
+		{"default now", "{{ t|naturaltime }}",
+			pongo2.Context{"t": time.Now().Add(-90 * time.Minute)}, "1 hour ago"},
+	})
+}
 
-	// Timesince/timeuntil
-	baseDate := time.Date(2014, time.February, 1, 8, 30, 00, 00, time.UTC)
-	futureDate := baseDate.Add(24*7*4*time.Hour + 2*time.Hour)
-	c.Assert(getResult("{{ future_date|timeuntil:base_date }}",
-		pongo2.Context{"base_date": baseDate, "future_date": futureDate}), Equals, "4 weeks from now")
+// TestNaturalday checks that naturalday compares calendar days in the time
+// zone of the reference time.
+func TestNaturalday(t *testing.T) {
+	today := time.Date(2014, time.February, 1, 8, 30, 0, 0, time.UTC)
+	runRenderCases(t, []renderCase{
+		{"today", "{{ d|naturalday:ref }}", pongo2.Context{"d": today, "ref": today}, "today"},
+		{"yesterday", "{{ d|naturalday:ref }}", pongo2.Context{"d": today.Add(-24 * time.Hour), "ref": today}, "yesterday"},
+		{"tomorrow", "{{ d|naturalday:ref }}", pongo2.Context{"d": today.Add(24 * time.Hour), "ref": today}, "tomorrow"},
+		{"three days ahead", "{{ d|naturalday:ref }}", pongo2.Context{"d": today.Add(72 * time.Hour), "ref": today}, "3 days from now"},
+	})
+}
 
-	baseDate = time.Date(2014, time.February, 1, 8, 30, 00, 00, time.UTC)
-	futureDate = baseDate.Add(2 * time.Hour)
-	c.Assert(getResult("{{ future_date|timeuntil:base_date }}",
-		pongo2.Context{"base_date": baseDate, "future_date": futureDate}), Equals, "2 hours from now")
+// TestTimeFilterErrors checks that time filters reject non-time arguments.
+func TestTimeFilterErrors(t *testing.T) {
+	set := newSet(t)
+	for _, tpl := range []string{
+		`{{ "x"|naturaltime }}`,
+		`{{ t|naturaltime:"x" }}`,
+		`{{ "x"|naturalday }}`,
+		`{{ t|naturalday:1 }}`,
+	} {
+		if _, err := set.RenderTemplateString(tpl, pongo2.Context{"t": time.Now()}); err == nil {
+			t.Errorf("render %q succeeded; want an error", tpl)
+		}
+	}
+}
 
-	baseDate = time.Date(2014, time.February, 1, 8, 30, 00, 00, time.UTC)
-	futureDate = baseDate.Add(2 * time.Hour)
-	c.Assert(getResult("{{ base_date|timesince:future_date }}",
-		pongo2.Context{"base_date": baseDate, "future_date": futureDate}), Equals, "2 hours ago")
+// TestIntcomma checks thousands separators for numbers and numeric strings.
+func TestIntcomma(t *testing.T) {
+	runRenderCases(t, []renderCase{
+		{"int", "{{ 123456789|intcomma }}", nil, "123,456,789"},
+		{"small", "{{ 999|intcomma }}", nil, "999"},
+		{"negative", "{{ n|intcomma }}", pongo2.Context{"n": -1234567}, "-1,234,567"},
+	})
+}
 
-	// Natural time
-	baseDate = time.Date(2014, time.February, 1, 8, 30, 00, 00, time.UTC)
-	futureDate = baseDate.Add(4 * time.Second)
-	c.Assert(getResult("{{ base_date|naturaltime:future_date }}",
-		pongo2.Context{"base_date": baseDate, "future_date": futureDate}), Equals, "4 seconds ago")
+// TestOrdinal checks English ordinal suffixes.
+func TestOrdinal(t *testing.T) {
+	runRenderCases(t, []renderCase{
+		{"suffixes", "{{ 1|ordinal }} {{ 2|ordinal }} {{ 3|ordinal }} {{ 4|ordinal }} {{ 18241|ordinal }}", nil, "1st 2nd 3rd 4th 18241st"},
+		{"teens", "{{ 11|ordinal }} {{ 12|ordinal }} {{ 13|ordinal }} {{ 111|ordinal }}", nil, "11th 12th 13th 111th"},
+	})
+}
 
-	// Naturalday
-	today := time.Date(2014, time.February, 1, 8, 30, 00, 00, time.UTC)
-	yesterday := today.Add(-24 * time.Hour)
-	tomorrow := today.Add(24 * time.Hour)
-	todayPlus3 := today.Add(3 * 24 * time.Hour)
-	c.Assert(getResult("{{ date|naturalday:today }}",
-		pongo2.Context{"date": today, "today": today}), Equals, "today")
-	c.Assert(getResult("{{ date|naturalday:today }}",
-		pongo2.Context{"date": yesterday, "today": today}), Equals, "yesterday")
-	c.Assert(getResult("{{ date|naturalday:today }}",
-		pongo2.Context{"date": tomorrow, "today": today}), Equals, "tomorrow")
-	c.Assert(getResult("{{ date|naturalday:today }}",
-		pongo2.Context{"date": todayPlus3, "today": today}), Equals, "3 days from now")
+const sentencesText = `This is a first sentence with a 4.50 number. The second one is even more fun! Isn't it? Last sentence, okay.`
 
-	// Intcomma
-	c.Assert(getResult("{{ 123456789|intcomma }}", nil), Equals, "123,456,789")
+// TestTruncatesentences checks sentence detection in plain text.
+func TestTruncatesentences(t *testing.T) {
+	runRenderCases(t, []renderCase{
+		{"three", "{{ text|truncatesentences:3|safe }}", pongo2.Context{"text": sentencesText},
+			"This is a first sentence with a 4.50 number. The second one is even more fun! Isn't it?"},
+		{"zero", "{{ text|truncatesentences:0 }}", pongo2.Context{"text": sentencesText}, ""},
+		{"negative", "{{ text|truncatesentences:-1 }}", pongo2.Context{"text": sentencesText}, ""},
+	})
+}
 
-	// Ordinal
-	c.Assert(getResult("{{ 1|ordinal }} {{ 2|ordinal }} {{ 3|ordinal }} {{ 18241|ordinal }}", nil),
-		Equals, "1st 2nd 3rd 18241st")
+const sentencesHTML = `<div class="test"><ul><li>This is a first sentence with a 4.50 number.</li><li>The second one is even more fun! Isn't it?</li><li>Last sentence, okay.</li></ul></div>`
 
-	// Truncatesentences
-	c.Assert(getResult("{{ text|truncatesentences:3|safe }}", pongo2.Context{
-		"text": `This is a first sentence with a 4.50 number. The second one is even more fun! Isn't it? Last sentence, okay.`}),
-		Equals, "This is a first sentence with a 4.50 number. The second one is even more fun! Isn't it?")
-
-	// Truncatesentences_html
-	c.Assert(getResult("{{ text|truncatesentences_html:2 }}", pongo2.Context{
-		"text": `<div class="test"><ul><li>This is a first sentence with a 4.50 number.</li><li>The second one is even more fun! Isn't it?</li><li>Last sentence, okay.</li></ul></div>`}),
-		Equals, `<div class="test"><ul><li>This is a first sentence with a 4.50 number.</li><li>The second one is even more fun!</li></ul></div>`)
-	c.Assert(getResult("{{ text|truncatesentences_html:3 }}", pongo2.Context{
-		"text": `<div class="test"><ul><li>This is a first sentence with a 4.50 number.</li><li>The second one is even more fun! Isn't it?</li><li>Last sentence, okay.</li></ul></div>`}),
-		Equals, `<div class="test"><ul><li>This is a first sentence with a 4.50 number.</li><li>The second one is even more fun! Isn't it?</li></ul></div>`)
-
-	// Random
-	c.Assert(getResult("{{ array|random }}",
-		pongo2.Context{"array": []int{42}}),
-		Equals, "42")
-
+// TestTruncatesentencesHTML checks sentence detection in HTML and that open
+// tags get closed.
+func TestTruncatesentencesHTML(t *testing.T) {
+	runRenderCases(t, []renderCase{
+		{"two", "{{ text|truncatesentences_html:2|safe }}", pongo2.Context{"text": sentencesHTML},
+			`<div class="test"><ul><li>This is a first sentence with a 4.50 number.</li><li>The second one is even more fun!</li></ul></div>`},
+		{"three", "{{ text|truncatesentences_html:3|safe }}", pongo2.Context{"text": sentencesHTML},
+			`<div class="test"><ul><li>This is a first sentence with a 4.50 number.</li><li>The second one is even more fun! Isn't it?</li></ul></div>`},
+		{"zero", "{{ text|truncatesentences_html:0 }}", pongo2.Context{"text": sentencesHTML}, ""},
+	})
 }

@@ -4,56 +4,107 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"math/rand"
 	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
 
-	"github.com/flosch/pongo2/v4"
-
-	"github.com/extemporalgenome/slug"
-	"github.com/flosch/go-humanize"
-	"github.com/russross/blackfriday/v2"
+	"github.com/dustin/go-humanize"
+	"github.com/flosch/pongo2/v8"
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/extension"
 )
 
-func init() {
-	rand.Seed(time.Now().UTC().UnixNano())
+// markdownRenderer converts Markdown to HTML. Its default configuration
+// omits raw HTML and drops dangerous link targets such as javascript: URLs,
+// so its output is safe even for untrusted input.
+var markdownRenderer = goldmark.New(
+	goldmark.WithExtensions(extension.GFM, extension.DefinitionList),
+)
 
-	// Regulars
-	pongo2.RegisterFilter("slugify", filterSlugify)
-	pongo2.RegisterFilter("filesizeformat", filterFilesizeformat)
-	pongo2.RegisterFilter("truncatesentences", filterTruncatesentences)
-	pongo2.RegisterFilter("truncatesentences_html", filterTruncatesentencesHTML)
-	pongo2.RegisterFilter("random", filterRandom)
-
-	// Markup
-	pongo2.RegisterFilter("markdown", filterMarkdown)
-
-	// Humanize
-	pongo2.RegisterFilter("timeuntil", filterTimeuntilTimesince)
-	pongo2.RegisterFilter("timesince", filterTimeuntilTimesince)
-	pongo2.RegisterFilter("naturaltime", filterTimeuntilTimesince)
-	pongo2.RegisterFilter("naturalday", filterNaturalday)
-	pongo2.RegisterFilter("intcomma", filterIntcomma)
-	pongo2.RegisterFilter("ordinal", filterOrdinal)
+// filterMarkdown renders the input as Markdown and returns safe HTML.
+func filterMarkdown(in *pongo2.Value, param *pongo2.Value) (*pongo2.Value, error) {
+	var buf bytes.Buffer
+	if err := markdownRenderer.Convert([]byte(in.String()), &buf); err != nil {
+		return nil, &pongo2.Error{Sender: "filter:markdown", OrigError: err}
+	}
+	return pongo2.AsSafeValue(buf.String()), nil
 }
 
-func filterMarkdown(in *pongo2.Value, param *pongo2.Value) (*pongo2.Value, *pongo2.Error) {
-	return pongo2.AsSafeValue(string(blackfriday.Run([]byte(in.String())))), nil
+// timeArgs returns the time of the filter input and the reference time from
+// the filter parameter, which defaults to the current time.
+func timeArgs(sender string, in *pongo2.Value, param *pongo2.Value) (time.Time, time.Time, error) {
+	if !in.IsTime() {
+		return time.Time{}, time.Time{}, &pongo2.Error{
+			Sender:    sender,
+			OrigError: errors.New("input is not a time.Time"),
+		}
+	}
+	ref := time.Now()
+	if param != nil && !param.IsNil() {
+		if !param.IsTime() {
+			return time.Time{}, time.Time{}, &pongo2.Error{
+				Sender:    sender,
+				OrigError: errors.New("parameter is not a time.Time"),
+			}
+		}
+		ref = param.Time()
+	}
+	return in.Time(), ref, nil
 }
 
-func filterSlugify(in *pongo2.Value, param *pongo2.Value) (*pongo2.Value, *pongo2.Error) {
-	return pongo2.AsValue(slug.Slug(in.String())), nil
+// naturalTime describes how far t lies before or after ref, e.g. "3 days ago".
+func naturalTime(t, ref time.Time) string {
+	return humanize.RelTime(t, ref, "ago", "from now")
 }
 
-func filterFilesizeformat(in *pongo2.Value, param *pongo2.Value) (*pongo2.Value, *pongo2.Error) {
-	return pongo2.AsValue(humanize.IBytes(uint64(in.Integer()))), nil
+// filterNaturaltime describes the distance between the input time and the
+// parameter time (or now), e.g. "2 hours ago" or "4 weeks from now".
+func filterNaturaltime(in *pongo2.Value, param *pongo2.Value) (*pongo2.Value, error) {
+	t, ref, err := timeArgs("filter:naturaltime", in, param)
+	if err != nil {
+		return nil, err
+	}
+	return pongo2.AsValue(naturalTime(t, ref)), nil
 }
 
+// filterNaturalday returns "today", "yesterday" or "tomorrow" if the input
+// lies within a day of the parameter time (or now), and falls back to
+// naturaltime otherwise.
+func filterNaturalday(in *pongo2.Value, param *pongo2.Value) (*pongo2.Value, error) {
+	t, ref, err := timeArgs("filter:naturalday", in, param)
+	if err != nil {
+		return nil, err
+	}
+
+	d := ref.Sub(t) / time.Hour
+
+	switch {
+	case d >= 0 && d < 24:
+		return pongo2.AsValue("today"), nil
+	case d >= 24:
+		return pongo2.AsValue("yesterday"), nil
+	case d < 0 && d >= -24:
+		return pongo2.AsValue("tomorrow"), nil
+	}
+	return pongo2.AsValue(naturalTime(t, ref)), nil
+}
+
+// filterIntcomma puts commas between the thousands of an integer.
+func filterIntcomma(in *pongo2.Value, param *pongo2.Value) (*pongo2.Value, error) {
+	return pongo2.AsValue(humanize.Comma(int64(in.Integer()))), nil
+}
+
+// filterOrdinal turns an integer into its English ordinal, e.g. "2nd".
+func filterOrdinal(in *pongo2.Value, param *pongo2.Value) (*pongo2.Value, error) {
+	return pongo2.AsValue(humanize.Ordinal(in.Integer())), nil
+}
+
+// filterTruncatesentencesRe matches a single sentence.
 var filterTruncatesentencesRe = regexp.MustCompile(`(?U:.*[\w]{3,}.*([\d][\.!?][\D]|[\D][\.!?][\s]|[\n$]))`)
 
-func filterTruncatesentences(in *pongo2.Value, param *pongo2.Value) (*pongo2.Value, *pongo2.Error) {
+// filterTruncatesentences returns the first n sentences of the input text.
+func filterTruncatesentences(in *pongo2.Value, param *pongo2.Value) (*pongo2.Value, error) {
 	count := param.Integer()
 	if count <= 0 {
 		return pongo2.AsValue(""), nil
@@ -62,7 +113,8 @@ func filterTruncatesentences(in *pongo2.Value, param *pongo2.Value) (*pongo2.Val
 	return pongo2.AsValue(strings.TrimSpace(strings.Join(sentencens[:min(count, len(sentencens))], ""))), nil
 }
 
-// Taken from pongo2/filters_builtin.go
+// filterTruncateHTMLHelper copies value to newOutput until cond is true, passing
+// text runes to fn and closing the tags that are still open (taken from pongo2).
 func filterTruncateHTMLHelper(value string, newOutput *bytes.Buffer, cond func() bool, fn func(c rune, s int, idx int) int, finalize func()) {
 	vLen := len(value)
 	tagStack := make([]string, 0)
@@ -169,7 +221,9 @@ func filterTruncateHTMLHelper(value string, newOutput *bytes.Buffer, cond func()
 	}
 }
 
-func filterTruncatesentencesHTML(in *pongo2.Value, param *pongo2.Value) (*pongo2.Value, *pongo2.Error) {
+// filterTruncatesentencesHTML returns the first n sentences of the input HTML
+// and closes the tags left open by the cut.
+func filterTruncatesentencesHTML(in *pongo2.Value, param *pongo2.Value) (*pongo2.Value, error) {
 	count := param.Integer()
 	if count <= 0 {
 		return pongo2.AsValue(""), nil
@@ -220,92 +274,4 @@ func filterTruncatesentencesHTML(in *pongo2.Value, param *pongo2.Value) (*pongo2
 	}, func() {})
 
 	return pongo2.AsSafeValue(newOutput.String()), nil
-}
-
-func filterRandom(in *pongo2.Value, param *pongo2.Value) (*pongo2.Value, *pongo2.Error) {
-	if !in.CanSlice() {
-		return nil, &pongo2.Error{
-			Sender:    "filter:random",
-			OrigError: errors.New("input is not sliceable"),
-		}
-	}
-
-	if in.Len() <= 0 {
-		return nil, &pongo2.Error{
-			Sender:    "filter:random",
-			OrigError: errors.New("input slice is empty"),
-		}
-	}
-
-	return in.Index(rand.Intn(in.Len())), nil
-}
-
-func filterTimeuntilTimesince(in *pongo2.Value, param *pongo2.Value) (*pongo2.Value, *pongo2.Error) {
-	basetime, isTime := in.Interface().(time.Time)
-	if !isTime {
-		return nil, &pongo2.Error{
-			Sender:    "filter:timeuntil/timesince",
-			OrigError: errors.New("time-value is not a time.Time-instance"),
-		}
-	}
-	var paramtime time.Time
-	if !param.IsNil() {
-		paramtime, isTime = param.Interface().(time.Time)
-		if !isTime {
-			return nil, &pongo2.Error{
-				Sender:    "filter:timeuntil/timesince",
-				OrigError: errors.New("time-parameter is not a time.Time-instance"),
-			}
-		}
-	} else {
-		paramtime = time.Now()
-	}
-
-	return pongo2.AsValue(humanize.TimeDuration(basetime.Sub(paramtime))), nil
-}
-
-func filterIntcomma(in *pongo2.Value, param *pongo2.Value) (*pongo2.Value, *pongo2.Error) {
-	return pongo2.AsValue(humanize.Comma(int64(in.Integer()))), nil
-}
-
-func filterOrdinal(in *pongo2.Value, param *pongo2.Value) (*pongo2.Value, *pongo2.Error) {
-	return pongo2.AsValue(humanize.Ordinal(in.Integer())), nil
-}
-
-func filterNaturalday(in *pongo2.Value, param *pongo2.Value) (*pongo2.Value, *pongo2.Error) {
-	basetime, isTime := in.Interface().(time.Time)
-	if !isTime {
-		return nil, &pongo2.Error{
-			Sender:    "filter:naturalday",
-			OrigError: errors.New("naturalday-value is not a time.Time-instance"),
-		}
-	}
-
-	var referenceTime time.Time
-	if !param.IsNil() {
-		referenceTime, isTime = param.Interface().(time.Time)
-		if !isTime {
-			return nil, &pongo2.Error{
-				Sender:    "filter:naturalday",
-				OrigError: errors.New("naturalday-parameter is not a time.Time-instance"),
-			}
-		}
-	} else {
-		referenceTime = time.Now()
-	}
-
-	d := referenceTime.Sub(basetime) / time.Hour
-
-	switch {
-	case d >= 0 && d < 24:
-		// Today
-		return pongo2.AsValue("today"), nil
-	case d >= 24:
-		return pongo2.AsValue("yesterday"), nil
-	case d < 0 && d >= -24:
-		return pongo2.AsValue("tomorrow"), nil
-	}
-
-	// Default behaviour
-	return pongo2.ApplyFilter("naturaltime", in, param)
 }

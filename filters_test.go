@@ -256,6 +256,9 @@ func TestTruncatesentencesHTML(t *testing.T) {
 			"<script>if (a<b) { x(). y(); }</script><p>One.</p>"},
 		{"less-than in text", "{{ text|truncatesentences_html:1|safe }}", pongo2.Context{"text": "<p>3 < 4 holds. Two.</p>"},
 			"<p>3 < 4 holds.</p>"},
+		// Regression: the output was marked safe even for untrusted input (XSS).
+		{"untrusted html escaped", "{{ text|truncatesentences_html:1 }}", pongo2.Context{"text": "<script>alert(1)</script><p>One. Two.</p>"},
+			"&lt;script&gt;alert(1)&lt;/script&gt;&lt;p&gt;One.&lt;/p&gt;"},
 	})
 }
 

@@ -98,13 +98,14 @@ func filterTruncatesentences(in *pongo2.Value, param *pongo2.Value) (*pongo2.Val
 }
 
 // filterTruncatesentencesHTML returns the first n sentences of the input
-// HTML and closes the tags left open by the cut.
+// HTML and closes the tags left open by the cut. The output is not marked
+// safe; apply the safe filter afterwards for trusted HTML.
 func filterTruncatesentencesHTML(in *pongo2.Value, param *pongo2.Value) (*pongo2.Value, error) {
 	limit := param.Integer()
 	if limit <= 0 {
 		return pongo2.AsValue(""), nil
 	}
-	return pongo2.AsSafeValue(truncateSentencesHTML(in.String(), limit)), nil
+	return pongo2.AsValue(truncateSentencesHTML(in.String(), limit)), nil
 }
 
 // voidElements are the HTML elements that have no end tag.

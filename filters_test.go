@@ -2,6 +2,7 @@ package pongo2addons
 
 import (
 	"math"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -196,6 +197,17 @@ func TestTruncatesentences(t *testing.T) {
 			"This is a first sentence with a 4.50 number. The second one is even more fun! Isn't it?"},
 		{"zero", "{{ text|truncatesentences:0 }}", pongo2.Context{"text": sentencesText}, ""},
 		{"negative", "{{ text|truncatesentences:-1 }}", pongo2.Context{"text": sentencesText}, ""},
+		// Regression: the last sentence never matched without trailing whitespace.
+		{"all", "{{ text|truncatesentences:4|safe }}", pongo2.Context{"text": sentencesText}, sentencesText},
+		{"more than all", "{{ text|truncatesentences:10|safe }}", pongo2.Context{"text": sentencesText}, sentencesText},
+		// Regression: sentences without three ASCII word characters were dropped.
+		{"cyrillic", "{{ text|truncatesentences:1 }}", pongo2.Context{"text": "Привет мир. Как дела?"}, "Привет мир."},
+		{"short words", "{{ text|truncatesentences:2 }}", pongo2.Context{"text": "Hi. Yo. No."}, "Hi. Yo."},
+		{"unterminated", "{{ text|truncatesentences:1 }}", pongo2.Context{"text": "  no terminator here  "}, "no terminator here"},
+		{"ellipsis and quotes", "{{ text|truncatesentences:3|safe }}", pongo2.Context{"text": `Wait... what?! He said "Go." Then left.`},
+			`Wait... what?! He said "Go."`},
+		{"newline", "{{ text|truncatesentences:1 }}", pongo2.Context{"text": "Heading\nBody text."}, "Heading"},
+		{"autoescaped", "{{ text|truncatesentences:1 }}", pongo2.Context{"text": "<b>Hi</b>. More."}, "&lt;b&gt;Hi&lt;/b&gt;."},
 	})
 }
 
@@ -209,6 +221,65 @@ func TestTruncatesentencesHTML(t *testing.T) {
 			`<div class="test"><ul><li>This is a first sentence with a 4.50 number.</li><li>The second one is even more fun!</li></ul></div>`},
 		{"three", "{{ text|truncatesentences_html:3|safe }}", pongo2.Context{"text": sentencesHTML},
 			`<div class="test"><ul><li>This is a first sentence with a 4.50 number.</li><li>The second one is even more fun! Isn't it?</li></ul></div>`},
+		{"all unchanged", "{{ text|truncatesentences_html:4|safe }}", pongo2.Context{"text": sentencesHTML}, sentencesHTML},
 		{"zero", "{{ text|truncatesentences_html:0 }}", pongo2.Context{"text": sentencesHTML}, ""},
+		{"inline tags", "{{ text|truncatesentences_html:1|safe }}", pongo2.Context{"text": "<p>This is <b>bold</b> text. Second.</p>"},
+			"<p>This is <b>bold</b> text.</p>"},
+		{"space before tag", "{{ text|truncatesentences_html:2|safe }}", pongo2.Context{"text": "<p>First. <b>Second.</b> Third.</p>"},
+			"<p>First. <b>Second.</b></p>"},
+		// Regression: the dot of "4.5" was taken as a sentence end.
+		{"decimal", "{{ text|truncatesentences_html:1|safe }}", pongo2.Context{"text": "<p>Buy 4.5 apples. Now.</p>"},
+			"<p>Buy 4.5 apples.</p>"},
+		// Regression: void and self-closing elements got end tags.
+		{"void and self-closing", "{{ text|truncatesentences_html:1|safe }}", pongo2.Context{"text": `<p>A<br>B<img src="x.png"/><hr />C. D.</p>`},
+			`<p>A<br>B<img src="x.png"/><hr />C.</p>`},
+		{"comment", "{{ text|truncatesentences_html:1|safe }}", pongo2.Context{"text": "<!-- note. --><p>One. Two.</p>"},
+			"<!-- note. --><p>One.</p>"},
+		{"quoted gt", "{{ text|truncatesentences_html:1|safe }}", pongo2.Context{"text": `<a title="a>b. c">Link.</a> Two.`},
+			`<a title="a>b. c">Link.</a>`},
+		{"unquoted slash", "{{ text|truncatesentences_html:1|safe }}", pongo2.Context{"text": `<a href=/>Home. Two.</a>`},
+			`<a href=/>Home.</a>`},
+		{"upper case tags", "{{ text|truncatesentences_html:1|safe }}", pongo2.Context{"text": "<P><EM>One.</EM> Two.</P>"},
+			"<P><EM>One.</em></p>"},
+		// Regression: line breaks in the HTML source ended sentences.
+		{"wrapped source", "{{ text|truncatesentences_html:1|safe }}", pongo2.Context{"text": "<p>Hello\nworld. Two.</p>"},
+			"<p>Hello\nworld.</p>"},
+		{"implicitly closed siblings", "{{ text|truncatesentences_html:1|safe }}", pongo2.Context{"text": "<ul><li>One.<li>Two.</ul>"},
+			"<ul><li>One.</li></ul>"},
+		{"self-closing script", "{{ text|truncatesentences_html:1|safe }}", pongo2.Context{"text": "<script/>x. y.</script><p>One. Two.</p>"},
+			"<script/>x. y.</script><p>One.</p>"},
+		{"markup after last sentence kept", "{{ text|truncatesentences_html:1|safe }}", pongo2.Context{"text": "<p>One.</p><footer><hr></footer>"},
+			"<p>One.</p><footer><hr></footer>"},
+		{"misnested", "{{ text|truncatesentences_html:1|safe }}", pongo2.Context{"text": "<a><b><i>x</b> One. Two.</i></a>"},
+			"<a><b><i>x</b> One.</a>"},
+		{"script not counted", "{{ text|truncatesentences_html:1|safe }}", pongo2.Context{"text": "<script>if (a<b) { x(). y(); }</script><p>One. Two.</p>"},
+			"<script>if (a<b) { x(). y(); }</script><p>One.</p>"},
+		{"less-than in text", "{{ text|truncatesentences_html:1|safe }}", pongo2.Context{"text": "<p>3 < 4 holds. Two.</p>"},
+			"<p>3 < 4 holds.</p>"},
+	})
+}
+
+// trailingEndTagRe matches an end tag that truncation appends.
+var trailingEndTagRe = regexp.MustCompile(`</[a-z][a-z0-9:-]*>$`)
+
+// FuzzTruncateSentencesHTML checks that truncation never panics and only
+// returns a prefix of the input followed by end tags.
+func FuzzTruncateSentencesHTML(f *testing.F) {
+	f.Add(sentencesHTML, 2)
+	f.Add("<a href='x>y'>One. <!-- c", 1)
+	f.Add("<script>One. Two.", 1)
+	f.Add("<P>One.</P> Two.", 1)
+	f.Fuzz(func(t *testing.T, html string, limit int) {
+		if limit <= 0 {
+			return
+		}
+		out := truncateSentencesHTML(html, limit)
+		for rest := out; !strings.HasPrefix(html, rest); {
+			loc := trailingEndTagRe.FindStringIndex(rest)
+			if loc == nil {
+				t.Fatalf("output is no prefix of the input plus end tags:\n in: %q\nout: %q", html, out)
+			}
+			rest = rest[:loc[0]]
+		}
 	})
 }

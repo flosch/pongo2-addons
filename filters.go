@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -93,14 +95,81 @@ func filterNaturalday(in *pongo2.Value, param *pongo2.Value) (*pongo2.Value, err
 	return pongo2.AsValue(naturalTime(t, ref)), nil
 }
 
-// filterIntcomma puts commas between the thousands of an integer.
-func filterIntcomma(in *pongo2.Value, param *pongo2.Value) (*pongo2.Value, error) {
-	return pongo2.AsValue(humanize.Comma(int64(in.Integer()))), nil
+// decimalRe matches plain decimal numbers like "-1234.50".
+var decimalRe = regexp.MustCompile(`^-?\d+(\.\d+)?$`)
+
+// groupThousands puts commas between the thousands of the integer part of a
+// plain decimal number.
+func groupThousands(s string) string {
+	var b strings.Builder
+	if rest, ok := strings.CutPrefix(s, "-"); ok {
+		b.WriteByte('-')
+		s = rest
+	}
+	intPart, frac, hasFrac := strings.Cut(s, ".")
+	for i := range len(intPart) {
+		if i > 0 && (len(intPart)-i)%3 == 0 {
+			b.WriteByte(',')
+		}
+		b.WriteByte(intPart[i])
+	}
+	if hasFrac {
+		b.WriteByte('.')
+		b.WriteString(frac)
+	}
+	return b.String()
 }
 
-// filterOrdinal turns an integer into its English ordinal, e.g. "2nd".
+// filterIntcomma puts commas between the thousands of a number or numeric
+// string, keeping its decimals, and returns other input unchanged.
+func filterIntcomma(in *pongo2.Value, param *pongo2.Value) (*pongo2.Value, error) {
+	switch {
+	case in.IsFloat():
+		f := in.Float()
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return in, nil
+		}
+		bitSize := 64
+		if _, ok := in.Interface().(float32); ok {
+			bitSize = 32
+		}
+		return pongo2.AsValue(groupThousands(strconv.FormatFloat(f, 'f', -1, bitSize))), nil
+	case in.IsInteger(), in.IsString():
+		// String gives the exact digits of any integer type, even above MaxInt64.
+		s := strings.TrimSpace(in.String())
+		if decimalRe.MatchString(s) {
+			return pongo2.AsValue(groupThousands(s)), nil
+		}
+	}
+	return in, nil
+}
+
+// asInt converts a number or integer string to an int like Python's int().
+func asInt(in *pongo2.Value) (int, bool) {
+	switch {
+	case in.IsInteger():
+		return in.Integer(), true
+	case in.IsFloat():
+		f := in.Float()
+		if math.IsNaN(f) || math.Abs(f) >= math.MaxInt64 {
+			return 0, false
+		}
+		return int(f), true
+	case in.IsString():
+		n, err := strconv.Atoi(strings.TrimSpace(in.String()))
+		return n, err == nil
+	}
+	return 0, false
+}
+
+// filterOrdinal turns a number into its English ordinal, e.g. "2nd", and
+// returns other input unchanged.
 func filterOrdinal(in *pongo2.Value, param *pongo2.Value) (*pongo2.Value, error) {
-	return pongo2.AsValue(humanize.Ordinal(in.Integer())), nil
+	n, ok := asInt(in)
+	if !ok {
+		return in, nil
+	}
+	return pongo2.AsValue(humanize.Ordinal(n)), nil
 }
 
 // filterTruncatesentencesRe matches a single sentence.

@@ -1,6 +1,7 @@
 package pongo2addons
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -162,6 +163,15 @@ func TestIntcomma(t *testing.T) {
 		{"int", "{{ 123456789|intcomma }}", nil, "123,456,789"},
 		{"small", "{{ 999|intcomma }}", nil, "999"},
 		{"negative", "{{ n|intcomma }}", pongo2.Context{"n": -1234567}, "-1,234,567"},
+		// Regression: decimals were cut off.
+		{"float keeps decimals", "{{ f|intcomma }}", pongo2.Context{"f": 1234567.25}, "1,234,567.25"},
+		{"string", "{{ s|intcomma }}", pongo2.Context{"s": "1234.50"}, "1,234.50"},
+		{"uint64 above MaxInt64", "{{ n|intcomma }}", pongo2.Context{"n": uint64(math.MaxUint64)}, "18,446,744,073,709,551,615"},
+		{"float32", "{{ f|intcomma }}", pongo2.Context{"f": float32(1234.1)}, "1,234.1"},
+		{"stringer integer unchanged", "{{ d|intcomma }}", pongo2.Context{"d": 90 * time.Minute}, "1h30m0s"},
+		{"negative string below one", "{{ s|intcomma }}", pongo2.Context{"s": "-0.5"}, "-0.5"},
+		// Regression: non-numeric input rendered "0".
+		{"non-numeric unchanged", "{{ s|intcomma }}", pongo2.Context{"s": "abc"}, "abc"},
 	})
 }
 
@@ -170,6 +180,10 @@ func TestOrdinal(t *testing.T) {
 	runRenderCases(t, []renderCase{
 		{"suffixes", "{{ 1|ordinal }} {{ 2|ordinal }} {{ 3|ordinal }} {{ 4|ordinal }} {{ 18241|ordinal }}", nil, "1st 2nd 3rd 4th 18241st"},
 		{"teens", "{{ 11|ordinal }} {{ 12|ordinal }} {{ 13|ordinal }} {{ 111|ordinal }}", nil, "11th 12th 13th 111th"},
+		{"string", "{{ s|ordinal }}", pongo2.Context{"s": "22"}, "22nd"},
+		{"float", "{{ f|ordinal }}", pongo2.Context{"f": 3.7}, "3rd"},
+		// Regression: non-numeric input rendered "0th".
+		{"non-numeric unchanged", "{{ s|ordinal }}", pongo2.Context{"s": "abc"}, "abc"},
 	})
 }
 
